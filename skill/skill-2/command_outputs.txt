@@ -1,0 +1,230 @@
+CNNP – SKILL 2: THREE-POINT CAPTURE
+====================================
+
+IMPORTANT
+---------
+These are the commands and actual terminal outputs recorded from carrying out
+the experiment in Ubuntu (WSL 2).
+
+STAGE 1 – Install tools
+-----------------------
+$ sudo apt update
+Hit:1 http://archive.ubuntu.com/ubuntu resolute InRelease
+...
+Fetched 5297 kB in 9s (598 kB/s)
+
+$ sudo apt install -y tshark iperf3 mtr-tiny iproute2 wireshark netcat-openbsd
+netcat-openbsd is already the newest version (1.234-1).
+Upgrading: iproute2 libpcre2-8-0 zlib1g
+Installing: iperf3 mtr-tiny tshark wireshark
+
+$ tshark --version | head -1; iperf3 --version | head -1; mtr --version; nc -h 2>&1 | head -1
+TShark (Wireshark) 4.6.4.
+iperf 3.20 (cJSON 1.7.15)
+mtr 0.95
+OpenBSD netcat (Debian patchlevel 1.234-1)
+
+STAGE 2 – Create network namespaces and virtual links
+-----------------------------------------------------
+$ sudo ip netns add host1; sudo ip netns add router; sudo ip netns add host2
+
+$ sudo ip netns list
+host2
+router
+host1
+
+$ sudo ip link add veth-h1 type veth peer name veth-r1; sudo ip link add veth-r2 type veth peer name veth-h2; echo done
+done
+
+$ sudo ip link set veth-h1 netns host1; sudo ip link set veth-r1 netns router; sudo ip link set veth-r2 netns router; sudo ip link set veth-h2 netns host2; echo done
+done
+
+STAGE 3 – Configure IP addresses
+--------------------------------
+# host1
+$ sudo ip netns exec host1 ip addr add 10.0.1.1/30 dev veth-h1; sudo ip netns exec host1 ip link set veth-h1 up; sudo ip netns exec host1 ip link set lo up; sudo ip netns exec host1 ip -br addr
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+veth-h1@if3      LOWERLAYERDOWN 10.0.1.1/30
+
+# router
+$ sudo ip netns exec router ip addr add 10.0.1.2/30 dev veth-r1; sudo ip netns exec router ip addr add 10.0.2.1/30 dev veth-r2; sudo ip netns exec router ip link set veth-r1 up; sudo ip netns exec router ip link set veth-r2 up; sudo ip netns exec router ip link set lo up; sudo ip netns exec router ip -br addr
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+veth-r1@if4      UP             10.0.1.2/30 fe80::1095:eeff:febc:83ce/64
+veth-r2@if5      LOWERLAYERDOWN 10.0.2.1/30
+
+# host2
+$ sudo ip netns exec host2 ip addr add 10.0.2.2/30 dev veth-h2; sudo ip netns exec host2 ip link set veth-h2 up; sudo ip netns exec host2 ip link set lo up; sudo ip netns exec host2 ip -br addr
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+veth-h2@if6      UP             10.0.2.2/30 fe80::cde:6eff:fe6e:2d6c/64
+
+STAGE 4 – Enable IPv4 forwarding and add routes
+------------------------------------------------
+$ sudo ip netns exec router sysctl -w net.ipv4.ip_forward=1; sudo ip netns exec host1 ip route add 10.0.2.0/30 via 10.0.1.2; sudo ip netns exec host2 ip route add 10.0.1.0/30 via 10.0.2.1; sudo ip netns exec host1 ip route; sudo ip netns exec host2 ip route
+net.ipv4.ip_forward = 1
+10.0.1.0/30 dev veth-h1 proto kernel scope link src 10.0.1.1
+10.0.2.0/30 via 10.0.1.2 dev veth-h1
+10.0.1.0/30 via 10.0.2.1 dev veth-h2
+10.0.2.0/30 dev veth-h2 proto kernel scope link src 10.0.2.2
+
+STAGE 5 – Test connectivity
+---------------------------
+$ sudo ip netns exec host1 ping -c 3 10.0.2.2
+PING 10.0.2.2 (10.0.2.2) 56(84) bytes of data.
+64 bytes from 10.0.2.2: icmp_seq=1 ttl=63 time=0.517 ms
+64 bytes from 10.0.2.2: icmp_seq=2 ttl=63 time=0.116 ms
+64 bytes from 10.0.2.2: icmp_seq=3 ttl=63 time=0.144 ms
+
+--- 10.0.2.2 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2034ms
+rtt min/avg/max/mdev = 0.116/0.259/0.517/0.182 ms
+
+STAGE 6 – Add network delay and packet loss
+--------------------------------------------
+$ sudo ip netns exec router tc qdisc add dev veth-r2 root netem delay 20ms loss 1%
+
+$ sudo ip netns exec router tc qdisc show dev veth-r2
+qdisc netem 8001: root refcnt 9 limit 1000 delay 20ms loss 1% seed 18066600164157921862
+
+STAGE 7 & 8 – Start the three packet captures
+---------------------------------------------
+Terminal 1 – capture at host1:
+$ sudo ip netns exec host1 tshark -i veth-h1 -w /tmp/cap1.pcap
+Running as user "root" and group "root". This could be dangerous.
+Capturing on 'veth-h1'
+
+Terminal 2 – capture at router:
+$ sudo ip netns exec router tshark -i veth-r1 -w /tmp/cap2.pcap
+Running as user "root" and group "root". This could be dangerous.
+Capturing on 'veth-r1'
+
+Terminal 3 – capture at host2:
+$ sudo ip netns exec host2 tshark -i veth-h2 -w /tmp/cap3.pcap
+Running as user "root" and group "root". This could be dangerous.
+Capturing on 'veth-h2'
+
+STAGE 9 – Receive and send a test message
+-----------------------------------------
+Terminal 4 – start the receiver in host2:
+$ sudo ip netns exec host2 nc -l 1234
+Hello from host1!
+This is Alekhya
+Computer Networks Lab
+Three Point Capture Experiment
+Message traveling through router
+
+Terminal 5 – connect from host1 and send messages:
+$ sudo ip netns exec host1 nc 10.0.2.2 1234
+Hello from host1!
+This is Alekhya
+Computer Networks Lab
+Three Point Capture Experiment
+Message traveling through router
+
+STAGE 10 – Stop captures and set file permissions
+-------------------------------------------------
+(After pressing Ctrl+C in Terminals 1, 2, and 3)
+Terminal 1: 18 packets captured
+Terminal 2: 18 packets captured
+Terminal 3: 17 packets captured
+
+$ sudo chmod 644 /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap; ls -l /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap
+-rw-r--r-- 1 sowse root 2212 Nov 19 14:51 /tmp/cap1.pcap
+-rw-r--r-- 1 sowse root 2212 Nov 19 14:51 /tmp/cap2.pcap
+-rw-r--r-- 1 sowse root 2112 Nov 19 14:51 /tmp/cap3.pcap
+
+# Extra step for Ubuntu AppArmor so tshark can read the files:
+$ sudo chown $USER /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap; ls -l /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap
+-rw-r--r-- 1 sowse root 2212 Nov 19 14:51 /tmp/cap1.pcap
+-rw-r--r-- 1 sowse root 2212 Nov 19 14:51 /tmp/cap2.pcap
+-rw-r--r-- 1 sowse root 2112 Nov 19 14:51 /tmp/cap3.pcap
+
+STAGE 11 – Inspect TTL values in each capture
+----------------------------------------------
+$ tshark -r /tmp/cap1.pcap -T fields -e ip.ttl -Y "ip" 2>/dev/null | sort | uniq -c
+      7 63
+      9 64
+
+$ tshark -r /tmp/cap2.pcap -T fields -e ip.ttl -Y "ip" 2>/dev/null | sort | uniq -c
+      7 63
+      9 64
+
+$ tshark -r /tmp/cap3.pcap -T fields -e ip.ttl -Y "ip" 2>/dev/null | sort | uniq -c
+      8 63
+      7 64
+
+STAGE 12 – Extract the test message from the router capture
+-----------------------------------------------------------
+$ tshark -r /tmp/cap2.pcap -Y "tcp.port == 1234" -T fields -e data.text 2>/dev/null
+(empty output on this tshark version)
+
+# Decoded hex payload from router capture:
+$ tshark -r /tmp/cap2.pcap -Y "tcp.port == 1234 && tcp.len > 0" -T fields -e tcp.payload 2>/dev/null | xxd -r -p
+Hello from host1!
+This is Alekhya
+Computer Networks Lab
+Three Point Capture Experiment
+Message traveling through router
+
+STAGE 13 – Capture inspection, delay, retransmissions & RTT
+-----------------------------------------------------------
+$ ls -lh /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap
+-rw-r--r-- 1 sowse root 2.2K Nov 19 14:51 /tmp/cap1.pcap
+-rw-r--r-- 1 sowse root 2.2K Nov 19 14:51 /tmp/cap2.pcap
+-rw-r--r-- 1 sowse root 2.1K Nov 19 14:51 /tmp/cap3.pcap
+
+# Check delay using epoch timestamps:
+$ for c in 1 2 3; do printf "cap$c SYN epoch time: "; tshark -r /tmp/cap$c.pcap -Y "tcp.flags.syn==1 && tcp.flags.ack==0" -T fields -e frame.time_epoch 2>/dev/null; done
+cap1 SYN epoch time: 1795080100.354231611
+cap2 SYN epoch time: 1795080100.354249026
+cap3 SYN epoch time: 1795080100.374382231
+
+$ a=$(tshark -r /tmp/cap1.pcap -Y "tcp.flags.syn==1 && tcp.flags.ack==0" -T fields -e frame.time_epoch 2>/dev/null); b=$(tshark -r /tmp/cap3.pcap -Y "tcp.flags.syn==1 && tcp.flags.ack==0" -T fields -e frame.time_epoch 2>/dev/null); echo "cap1 = $a"; echo "cap3 = $b"; python3 -c "print('difference =', round((float('$b')-float('$a'))*1000,2), 'ms')"
+cap1 = 1795080100.354231611
+cap3 = 1795080100.374382231
+difference = 20.15 ms
+
+# Check retransmissions:
+$ tshark -r /tmp/cap1.pcap -Y "tcp.analysis.retransmission" 2>/dev/null | wc -l
+0
+$ tshark -r /tmp/cap2.pcap -Y "tcp.analysis.retransmission" 2>/dev/null | wc -l
+0
+$ tshark -r /tmp/cap3.pcap -Y "tcp.analysis.retransmission" 2>/dev/null | wc -l
+0
+
+# Check RTT with mtr:
+$ sudo ip netns exec host1 mtr --report 10.0.2.2
+Start: 2026-11-19T14:52:56+0530
+HOST: lima-cnnp                   Loss%   Snt   Last   Avg  Best  Wrst StDev
+  1.|-- 10.0.1.2                   0.0%    10    0.4   0.8   0.2   3.6   1.0
+  2.|-- 10.0.2.2                   0.0%    10   24.7  23.5  21.2  28.1   2.1
+
+# Merge captures and view Expert Information:
+$ mergecap -w /tmp/merged.pcap /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap; capinfos -c /tmp/merged.pcap
+File name:           /tmp/merged.pcap
+Number of packets:   53
+
+$ tshark -r /tmp/merged.pcap -q -z expert 2>/dev/null | head -40
+Notes (46)
+==========
+   Frequency      Group           Protocol  Summary
+          18   Sequence                TCP  This frame is a (suspected) retransmission
+           9   Sequence                TCP  Ambiguous ACK following Karn's definition
+           7   Sequence                TCP  Duplicate ACK (#1)
+           6   Sequence                TCP  Duplicate ACK (#2)
+           3   Sequence                TCP  This frame initiates the connection closing
+           3   Sequence                TCP  This frame undergoes the connection closing
+
+Chats (12)
+==========
+   Frequency      Group           Protocol  Summary
+           3   Sequence                TCP  Connection establish request (SYN): server port 1234
+           3   Sequence                TCP  Connection establish acknowledge (SYN+ACK): server port 1234
+           6   Sequence                TCP  Connection finish (FIN)
+
+CLEANUP – Remove the temporary network setup
+--------------------------------------------
+$ sudo ip netns del host1; sudo ip netns del router; sudo ip netns del host2
+done
+
+$ sudo ip netns list
+(blank - all namespaces removed)

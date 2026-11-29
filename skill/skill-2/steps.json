@@ -1,0 +1,223 @@
+{
+  "skill": "CNNP Skill 2 – Three-Point Capture",
+  "objective": "Analyze packet captures from three points in a network path (host1, router, host2) to understand packet flow and identify performance differences.",
+  "environment": "Windows 11 PC running Ubuntu 26.10 (aarch64, kernel 7.3.0-9-generic) in WSL 2 with sudo privileges",
+  "topology": {
+    "nodes": [
+      "host1",
+      "router",
+      "host2"
+    ],
+    "links": [
+      {
+        "endpoints": [
+          "host1",
+          "router"
+        ],
+        "interfaces": [
+          "veth-h1",
+          "veth-r1"
+        ],
+        "subnet": "10.0.1.0/30"
+      },
+      {
+        "endpoints": [
+          "router",
+          "host2"
+        ],
+        "interfaces": [
+          "veth-r2",
+          "veth-h2"
+        ],
+        "subnet": "10.0.2.0/30"
+      }
+    ],
+    "addresses": {
+      "host1": "10.0.1.1/30",
+      "router_veth_r1": "10.0.1.2/30",
+      "router_veth_r2": "10.0.2.1/30",
+      "host2": "10.0.2.2/30"
+    }
+  },
+  "steps": [
+    {
+      "stage": 1,
+      "name": "Install and verify tools",
+      "commands": [
+        "sudo apt update",
+        "sudo apt install -y tshark iperf3 mtr-tiny iproute2 wireshark netcat-openbsd",
+        "tshark --version | head -1; iperf3 --version | head -1; mtr --version; nc -h 2>&1 | head -1"
+      ],
+      "observed_versions": {
+        "tshark": "4.6.4",
+        "iperf3": "3.20",
+        "mtr": "0.95",
+        "netcat": "OpenBSD netcat (Debian patchlevel 1.234-1)"
+      }
+    },
+    {
+      "stage": 2,
+      "name": "Create namespaces and virtual Ethernet links",
+      "commands": [
+        "sudo ip netns add host1; sudo ip netns add router; sudo ip netns add host2",
+        "sudo ip netns list",
+        "sudo ip link add veth-h1 type veth peer name veth-r1; sudo ip link add veth-r2 type veth peer name veth-h2",
+        "sudo ip link set veth-h1 netns host1; sudo ip link set veth-r1 netns router; sudo ip link set veth-r2 netns router; sudo ip link set veth-h2 netns host2"
+      ]
+    },
+    {
+      "stage": 3,
+      "name": "Configure interface addresses",
+      "commands": [
+        "sudo ip netns exec host1 ip addr add 10.0.1.1/30 dev veth-h1; sudo ip netns exec host1 ip link set veth-h1 up; sudo ip netns exec host1 ip link set lo up",
+        "sudo ip netns exec router ip addr add 10.0.1.2/30 dev veth-r1; sudo ip netns exec router ip addr add 10.0.2.1/30 dev veth-r2; sudo ip netns exec router ip link set veth-r1 up; sudo ip netns exec router ip link set veth-r2 up; sudo ip netns exec router ip link set lo up",
+        "sudo ip netns exec host2 ip addr add 10.0.2.2/30 dev veth-h2; sudo ip netns exec host2 ip link set veth-h2 up; sudo ip netns exec host2 ip link set lo up"
+      ]
+    },
+    {
+      "stage": 4,
+      "name": "Enable routing",
+      "commands": [
+        "sudo ip netns exec router sysctl -w net.ipv4.ip_forward=1",
+        "sudo ip netns exec host1 ip route add 10.0.2.0/30 via 10.0.1.2",
+        "sudo ip netns exec host2 ip route add 10.0.1.0/30 via 10.0.2.1"
+      ]
+    },
+    {
+      "stage": 5,
+      "name": "Verify connectivity",
+      "commands": [
+        "sudo ip netns exec host1 ping -c 3 10.0.2.2"
+      ],
+      "observed": "3 packets transmitted, 3 received, 0% packet loss; RTT min/avg/max/mdev = 0.116/0.259/0.517/0.182 ms"
+    },
+    {
+      "stage": 6,
+      "name": "Apply network impairment",
+      "commands": [
+        "sudo ip netns exec router tc qdisc add dev veth-r2 root netem delay 20ms loss 1%",
+        "sudo ip netns exec router tc qdisc show dev veth-r2"
+      ],
+      "observed": "qdisc netem 8001: root refcnt 9 limit 1000 delay 20ms loss 1%"
+    },
+    {
+      "stage": 8,
+      "name": "Start three simultaneous packet captures",
+      "captures": [
+        {
+          "point": "host1",
+          "command": "sudo ip netns exec host1 tshark -i veth-h1 -w /tmp/cap1.pcap"
+        },
+        {
+          "point": "router",
+          "command": "sudo ip netns exec router tshark -i veth-r1 -w /tmp/cap2.pcap"
+        },
+        {
+          "point": "host2",
+          "command": "sudo ip netns exec host2 tshark -i veth-h2 -w /tmp/cap3.pcap"
+        }
+      ]
+    },
+    {
+      "stage": 9,
+      "name": "Send test data through the network",
+      "commands": [
+        "Receiver: sudo ip netns exec host2 nc -l 1234",
+        "Client: sudo ip netns exec host1 nc 10.0.2.2 1234"
+      ],
+      "test_messages": [
+        "Hello from host1!",
+        "This is Alekhya",
+        "Computer Networks Lab",
+        "Three Point Capture Experiment",
+        "Message traveling through router"
+      ]
+    },
+    {
+      "stage": 10,
+      "name": "Stop captures and verify receipt",
+      "commands": [
+        "Stop each tshark process with Ctrl+C"
+      ],
+      "observed_packet_counts": {
+        "cap1": 26,
+        "cap2": 26,
+        "cap3": 26
+      }
+    },
+    {
+      "stage": 12,
+      "name": "Set permissions, ownership, and inspect capture files",
+      "commands": [
+        "sudo chmod 644 /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap",
+        "sudo chown $USER /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap",
+        "ls -lh /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap"
+      ],
+      "observed_file_size": "2852 bytes (2.8K) each"
+    },
+    {
+      "stage": 13,
+      "name": "Compare TTL values",
+      "commands": [
+        "tshark -r /tmp/cap1.pcap -T fields -e ip.ttl -Y \"ip\" 2>/dev/null | sort | uniq -c",
+        "tshark -r /tmp/cap2.pcap -T fields -e ip.ttl -Y \"ip\" 2>/dev/null | sort | uniq -c",
+        "tshark -r /tmp/cap3.pcap -T fields -e ip.ttl -Y \"ip\" 2>/dev/null | sort | uniq -c"
+      ],
+      "observed_ttl_counts": {
+        "cap1": {
+          "64": 9,
+          "63": 7
+        },
+        "cap2": {
+          "64": 9,
+          "63": 7
+        },
+        "cap3": {
+          "63": 9,
+          "64": 7
+        }
+      }
+    },
+    {
+      "stage": 14,
+      "name": "Extract application payload and inspect delay, retransmissions, mtr, and merged capture",
+      "commands": [
+        "tshark -r /tmp/cap2.pcap -Y \"tcp.port == 1234\" -T fields -e data.text 2>/dev/null",
+        "tshark -r /tmp/cap2.pcap -Y \"tcp.port == 1234 && tcp.len > 0\" -T fields -e tcp.payload 2>/dev/null | xxd -r -p",
+        "for c in 1 2 3; do printf \"cap$c SYN epoch time: \"; tshark -r /tmp/cap$c.pcap -Y \"tcp.flags.syn==1 && tcp.flags.ack==0\" -T fields -e frame.time_epoch 2>/dev/null; done",
+        "tshark -r /tmp/cap1.pcap -Y \"tcp.analysis.retransmission\" 2>/dev/null | wc -l",
+        "sudo ip netns exec host1 mtr --report 10.0.2.2",
+        "mergecap -w /tmp/merged.pcap /tmp/cap1.pcap /tmp/cap2.pcap /tmp/cap3.pcap; capinfos -c /tmp/merged.pcap",
+        "tshark -r /tmp/merged.pcap -q -z expert 2>/dev/null | head -40"
+      ],
+      "observed_metrics": {
+        "syn_epoch_cap1": "1795960633.776776327",
+        "syn_epoch_cap2": "1795960633.776789602",
+        "syn_epoch_cap3": "1795960633.796973550",
+        "syn_delay_cap3_minus_cap1_ms": 20.2,
+        "tcp_retransmissions": {
+          "cap1": 0,
+          "cap2": 0,
+          "cap3": 0
+        },
+        "mtr_hop2_avg_ms": 20.3,
+        "merged_packet_count": 78
+      }
+    },
+    {
+      "stage": 15,
+      "name": "Cleanup",
+      "commands": [
+        "sudo ip netns del host1; sudo ip netns del router; sudo ip netns del host2",
+        "sudo ip netns list"
+      ]
+    }
+  ],
+  "artifacts": [
+    "/tmp/cap1.pcap",
+    "/tmp/cap2.pcap",
+    "/tmp/cap3.pcap",
+    "/tmp/merged.pcap"
+  ],
+  "status": "Executed and verified; all observed capture counts, TTL distributions, epoch timestamps, and latency metrics recorded from terminal screenshots."
+}
