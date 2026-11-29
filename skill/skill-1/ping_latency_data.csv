@@ -1,0 +1,5 @@
+website,ip_address,ttl,packets_sent,packets_received,packet_loss_pct,rtt_min_ms,rtt_avg_ms,rtt_max_ms,rtt_stddev_ms
+telegram.com,151.101.210.62,52,6,6,0.000,12.055,127.744,319.985,113.457
+snapchat.com,34.149.46.130,110,6,6,0.000,22.388,58.007,210.712,68.411
+instagram.com,57.144.122.34,49,6,6,0.000,7.929,81.252,202.239,80.857
+google.com,142.250.77.110,111,6,6,0.000,35.704,69.590,182.535,52.093
