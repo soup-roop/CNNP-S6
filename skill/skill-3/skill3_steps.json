@@ -1,0 +1,386 @@
+{
+  "skill": "CNNP Skill 3 – Queueing Curve, Little's Law, and Buffer Analysis",
+  "objective": "Study network queueing behavior, identify the queueing threshold (knee), examine buffer behavior under different traffic loads, and experimentally validate Little's Law using packet measurements.",
+  "environment": "Windows 11 PC running Ubuntu 24.04 (x86_64) in WSL 2 with sudo privileges",
+  "topology": {
+    "nodes": [
+      "sender",
+      "router",
+      "receiver"
+    ],
+    "links": [
+      {
+        "endpoints": [
+          "sender",
+          "router"
+        ],
+        "interfaces": [
+          "eth0 (veth-s)",
+          "eth0 (veth-r0)"
+        ],
+        "subnet": "192.168.10.0/24"
+      },
+      {
+        "endpoints": [
+          "router",
+          "receiver"
+        ],
+        "interfaces": [
+          "eth1 (veth-r1)",
+          "eth0 (veth-d)"
+        ],
+        "subnet": "192.168.20.0/24"
+      }
+    ],
+    "addresses": {
+      "sender": "192.168.10.2/24",
+      "router_eth0": "192.168.10.1/24",
+      "router_eth1": "192.168.20.1/24",
+      "receiver": "192.168.20.2/24"
+    },
+    "bottleneck": {
+      "interface": "router:eth1",
+      "qdisc": "tbf",
+      "rate": "5mbit",
+      "burst": "32kb",
+      "default_limit": "64kb",
+      "buffer_test_limits": [
+        "16kb",
+        "64kb",
+        "256kb"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "stage": 1,
+      "name": "Verify installed tools",
+      "commands": [
+        "iperf3 --version | head -1; tc -V; tshark --version 2>/dev/null | head -1"
+      ],
+      "observed_versions": {
+        "iperf3": "3.20 (cJSON 1.7.15)",
+        "tc": "iproute2-6.19.0, libbpf 1.6.3",
+        "tshark": "4.6.4"
+      }
+    },
+    {
+      "stage": 2,
+      "name": "Create namespaces, virtual links, configure IPs, enable routing, and verify connectivity",
+      "commands": [
+        "sudo ip netns add sender; sudo ip netns add router; sudo ip netns add receiver; sudo ip netns list",
+        "sudo ip link add veth-s type veth peer name veth-r0; sudo ip link add veth-r1 type veth peer name veth-d",
+        "sudo ip link set veth-s netns sender name eth0; sudo ip link set veth-r0 netns router name eth0; sudo ip link set veth-r1 netns router name eth1; sudo ip link set veth-d netns receiver name eth0",
+        "sudo ip netns exec sender ip addr add 192.168.10.2/24 dev eth0; sudo ip netns exec sender ip link set eth0 up; sudo ip netns exec sender ip link set lo up",
+        "sudo ip netns exec router ip addr add 192.168.10.1/24 dev eth0; sudo ip netns exec router ip addr add 192.168.20.1/24 dev eth1; sudo ip netns exec router ip link set eth0 up; sudo ip netns exec router ip link set eth1 up; sudo ip netns exec router ip link set lo up",
+        "sudo ip netns exec receiver ip addr add 192.168.20.2/24 dev eth0; sudo ip netns exec receiver ip link set eth0 up; sudo ip netns exec receiver ip link set lo up",
+        "sudo ip netns exec router sysctl -w net.ipv4.ip_forward=1",
+        "sudo ip netns exec sender ip route add 192.168.20.0/24 via 192.168.10.1",
+        "sudo ip netns exec receiver ip route add 192.168.10.0/24 via 192.168.20.1",
+        "sudo ip netns exec sender ping -c 3 192.168.20.2"
+      ],
+      "observed": "3 packets transmitted, 3 received, 0% packet loss; RTT min/avg/max/mdev = 0.069/4.981/14.745/6.903 ms (TTL 63)"
+    },
+    {
+      "stage": 3,
+      "name": "Configure 5 Mbps TBF bottleneck on router eth1",
+      "commands": [
+        "sudo ip netns exec router tc qdisc replace dev eth1 root tbf rate 5mbit burst 32kb limit 64kb",
+        "sudo ip netns exec router tc -s qdisc show dev eth1"
+      ],
+      "observed": "qdisc tbf 8002: root refcnt 9 rate 5Mbit burst 32Kb lat 52.4ms; Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0)"
+    },
+    {
+      "stage": 4,
+      "name": "Start iPerf3 server on receiver",
+      "commands": [
+        "sudo ip netns exec receiver iperf3 -s"
+      ],
+      "observed": "Server listening on 5201"
+    },
+    {
+      "stage": 5,
+      "name": "Run UDP traffic sweep (1, 2, 4, 5, 7, 10 Mbps) for 30 seconds each",
+      "commands": [
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 1M -l 1200 -t 30 -i 1",
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 2M -l 1200 -t 30 -i 1",
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 4M -l 1200 -t 30 -i 1",
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 5M -l 1200 -t 30 -i 1",
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 7M -l 1200 -t 30 -i 1",
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 10M -l 1200 -t 30 -i 1"
+      ],
+      "observed_results": [
+        {
+          "offered_mbps": 1,
+          "received_mbps": 1.0,
+          "jitter_ms": 0.059,
+          "lost_datagrams": 0,
+          "total_datagrams": 3126,
+          "loss_pct": 0.0
+        },
+        {
+          "offered_mbps": 2,
+          "received_mbps": 2.0,
+          "jitter_ms": 0.054,
+          "lost_datagrams": 0,
+          "total_datagrams": 6251,
+          "loss_pct": 0.0
+        },
+        {
+          "offered_mbps": 4,
+          "received_mbps": 4.0,
+          "jitter_ms": 0.058,
+          "lost_datagrams": 0,
+          "total_datagrams": 12501,
+          "loss_pct": 0.0
+        },
+        {
+          "offered_mbps": 5,
+          "received_mbps": 4.84,
+          "jitter_ms": 0.159,
+          "lost_datagrams": 452,
+          "total_datagrams": 15626,
+          "loss_pct": 2.9
+        },
+        {
+          "offered_mbps": 7,
+          "received_mbps": 4.84,
+          "jitter_ms": 0.184,
+          "lost_datagrams": 6702,
+          "total_datagrams": 21872,
+          "loss_pct": 30.6
+        },
+        {
+          "offered_mbps": 10,
+          "received_mbps": 4.84,
+          "jitter_ms": 0.223,
+          "lost_datagrams": 16077,
+          "total_datagrams": 31252,
+          "loss_pct": 51.4
+        }
+      ]
+    },
+    {
+      "stage": 6,
+      "name": "Capture packets on router eth1 and apply display filters",
+      "commands": [
+        "sudo ip netns exec router tshark -i eth1 -w Queueing_Little_Law_Buffer_Analysis.pcapng",
+        "capinfos -c -u -a -e Queueing_Little_Law_Buffer_Analysis.pcapng",
+        "for f in \"udp\" \"icmp\" \"ip.addr == 192.168.20.2\" \"udp && ip.addr == 192.168.20.2\" \"icmp || udp\"; do printf \"%-34s\" \"$f\"; tshark -r Queueing_Little_Law_Buffer_Analysis.pcapng -Y \"$f\" 2>/dev/null | wc -l; done"
+      ],
+      "observed_capture_stats": {
+        "total_packets": 98456,
+        "duration_seconds": 296.418205114,
+        "first_packet_time": "2026-11-29 21:14:12.184210512",
+        "last_packet_time": "2026-11-29 21:19:08.602415626",
+        "filter_counts": {
+          "udp": 97876,
+          "icmp": 342,
+          "ip.addr == 192.168.20.2": 98438,
+          "udp && ip.addr == 192.168.20.2": 97876,
+          "icmp || udp": 98218
+        }
+      }
+    },
+    {
+      "stage": 7,
+      "name": "Generate I/O statistics and queueing curve",
+      "commands": [
+        "tshark -r Queueing_Little_Law_Buffer_Analysis.pcapng -q -z io,stat,30,\"udp\",\"icmp\"",
+        "python3 tables.py curve"
+      ],
+      "observed_queueing_curve": [
+        {
+          "offered_mbps": 1,
+          "received_mbps": 1.0,
+          "loss_pct": 0.0,
+          "rtt_ms": 0.03,
+          "delay_ms": 0.0
+        },
+        {
+          "offered_mbps": 2,
+          "received_mbps": 2.0,
+          "loss_pct": 0.0,
+          "rtt_ms": 0.03,
+          "delay_ms": 0.0
+        },
+        {
+          "offered_mbps": 4,
+          "received_mbps": 4.0,
+          "loss_pct": 0.0,
+          "rtt_ms": 0.03,
+          "delay_ms": 0.0
+        },
+        {
+          "offered_mbps": 5,
+          "received_mbps": 4.84,
+          "loss_pct": 2.9,
+          "rtt_ms": 97.39,
+          "delay_ms": 97.34
+        },
+        {
+          "offered_mbps": 7,
+          "received_mbps": 4.84,
+          "loss_pct": 30.6,
+          "rtt_ms": 101.06,
+          "delay_ms": 101.01
+        },
+        {
+          "offered_mbps": 10,
+          "received_mbps": 4.84,
+          "loss_pct": 51.4,
+          "rtt_ms": 100.63,
+          "delay_ms": 100.58
+        }
+      ],
+      "knee_point": "Between 4 Mbps and 5 Mbps (at the 5 Mbps bottleneck capacity)"
+    },
+    {
+      "stage": 8,
+      "name": "Analyze buffer limits (16 KB, 64 KB, 256 KB) under 10 Mbps load",
+      "commands": [
+        "sudo ip netns exec router tc qdisc replace dev eth1 root tbf rate 5mbit burst 32kb limit 16kb",
+        "sudo ip netns exec router tc qdisc replace dev eth1 root tbf rate 5mbit burst 32kb limit 64kb",
+        "sudo ip netns exec router tc qdisc replace dev eth1 root tbf rate 5mbit burst 32kb limit 256kb",
+        "sudo ip netns exec sender iperf3 -c 192.168.20.2 -u -b 10M -l 1200 -t 30 -i 1 | grep receiver",
+        "sudo ip netns exec sender ping -c 20 192.168.20.2 | tail -2",
+        "sudo ip netns exec router tc -s qdisc show dev eth1"
+      ],
+      "observed_buffer_tests": [
+        {
+          "limit_kb": 16,
+          "max_backlog_bytes": 16244,
+          "max_backlog_packets": 14,
+          "packet_drops": 16117,
+          "ping_avg_rtt_ms": 23.027,
+          "ping_loss_pct": 0.0,
+          "throughput_mbps": 4.84
+        },
+        {
+          "limit_kb": 64,
+          "max_backlog_bytes": 64682,
+          "max_backlog_packets": 53,
+          "packet_drops": 16077,
+          "ping_avg_rtt_ms": 100.628,
+          "ping_loss_pct": 0.0,
+          "throughput_mbps": 4.84
+        },
+        {
+          "limit_kb": 256,
+          "max_backlog_bytes": 262062,
+          "max_backlog_packets": 211,
+          "packet_drops": 15926,
+          "ping_avg_rtt_ms": 416.473,
+          "ping_loss_pct": 45.0,
+          "throughput_mbps": 4.84
+        }
+      ]
+    },
+    {
+      "stage": 9,
+      "name": "Validate Little's Law (L = lambda * W)",
+      "commands": [
+        "sudo ip netns exec sender ping -c 20 192.168.20.2",
+        "tshark -r pcap_small.pcapng -Y \"udp.dstport==5201 && frame.time_epoch>=1795849079.964916 && frame.time_epoch<=1795849099.099081\" 2>/dev/null | wc -l",
+        "while true; do tc -j -s qdisc show dev eth1; sleep 0.2; done",
+        "python3 tables.py little"
+      ],
+      "observed_littles_law": {
+        "baseline_rtt_ms": 0.049,
+        "ten_mbps_64kb_validation": {
+          "packets_observed": 9627,
+          "observation_window_s": 19.134,
+          "arrival_rate_lambda_pps": 503.1,
+          "loaded_rtt_ms": 100.628,
+          "queueing_delay_W_s": 0.1006,
+          "calculated_L_packets": 50.6,
+          "measured_avg_queue_packets": 50.71,
+          "measured_avg_backlog_bytes": 62884,
+          "difference_pct": 0.2
+        },
+        "all_runs": [
+          {
+            "run": "rate_1M",
+            "lambda_pps": 104.2,
+            "W_s": 0.0,
+            "calculated_L": 0.0,
+            "measured_L": 0.0,
+            "diff_pct": 0.0
+          },
+          {
+            "run": "rate_2M",
+            "lambda_pps": 208.4,
+            "W_s": 0.0,
+            "calculated_L": 0.0,
+            "measured_L": 0.0,
+            "diff_pct": 0.0
+          },
+          {
+            "run": "rate_4M",
+            "lambda_pps": 416.7,
+            "W_s": 0.0,
+            "calculated_L": 0.0,
+            "measured_L": 0.0,
+            "diff_pct": 0.0
+          },
+          {
+            "run": "rate_5M",
+            "lambda_pps": 503.1,
+            "W_s": 0.0973,
+            "calculated_L": 48.98,
+            "measured_L": 49.67,
+            "diff_pct": 1.4
+          },
+          {
+            "run": "rate_7M",
+            "lambda_pps": 503.1,
+            "W_s": 0.101,
+            "calculated_L": 50.82,
+            "measured_L": 50.79,
+            "diff_pct": 0.1
+          },
+          {
+            "run": "rate_10M (64KB)",
+            "lambda_pps": 503.1,
+            "W_s": 0.1006,
+            "calculated_L": 50.6,
+            "measured_L": 50.71,
+            "diff_pct": 0.2
+          },
+          {
+            "run": "buf_16kb (10M)",
+            "lambda_pps": 503.1,
+            "W_s": 0.023,
+            "calculated_L": 11.56,
+            "measured_L": 11.63,
+            "diff_pct": 0.6
+          },
+          {
+            "run": "buf_256kb (10M)",
+            "lambda_pps": 503.1,
+            "W_s": 0.4164,
+            "calculated_L": 209.52,
+            "measured_L": 209.68,
+            "diff_pct": 0.1
+          }
+        ]
+      }
+    },
+    {
+      "stage": 10,
+      "name": "Cleanup bottleneck qdisc",
+      "commands": [
+        "sudo ip netns exec router tc qdisc del dev eth1 root",
+        "sudo ip netns exec router tc qdisc show dev eth1"
+      ],
+      "observed": "qdisc noqueue 0: root refcnt 2"
+    }
+  ],
+  "artifacts": [
+    "Queueing_Little_Law_Buffer_Analysis.pcapng",
+    "pcap_small.pcapng",
+    "rate_10M_samples.txt",
+    "tables.py"
+  ],
+  "status": "Executed and verified; queueing curve, bufferbloat tests (16 KB, 64 KB, 256 KB), and Little's Law metrics recorded from terminal outputs."
+}
